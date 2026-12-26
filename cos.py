@@ -38,6 +38,8 @@ DISARMED = Path.home() / ".alarm"
 CAMERA_LOCK = Path("/tmp/camera.lock")
 BROKER_INSTALLED = Path("/etc/sudo-broker.env")
 BROKER_SOCKET = "/run/sudo-broker/socket"
+CHROME_INSTALLED = Path.home() / ".config/systemd/user/chrome.service"
+HERE = Path(__file__).resolve().parent
 
 log = logging.getLogger("meetings")
 RESUMES = threading.Lock()
@@ -168,6 +170,15 @@ def link(thread: str) -> str:
     return f"https://t.me/c/{str(GROUP_ID).removeprefix('-100')}/{thread}"
 
 
+def box_args() -> list[str]:
+    args = []
+    if BROKER_INSTALLED.exists():
+        args += ["--append-system-prompt-file", str(HERE / "sudo.md")]
+    if CHROME_INSTALLED.exists():
+        args += ["--mcp-config", str(HERE / "chrome.json")]
+    return args
+
+
 def start_claude(args: list[str], thread: str | None) -> dict | None:
     if subprocess.run(["tmux", "list-panes", "-t", BOT_WINDOW], capture_output=True).returncode == 0:
         create = ["split-window", "-d", "-t", BOT_WINDOW]
@@ -182,7 +193,7 @@ def start_claude(args: list[str], thread: str | None) -> dict | None:
     subprocess.run(["tmux", "select-layout", "-t", BOT_WINDOW, "tiled"])
     pane = window.stdout.strip()
     env = [] if thread is None else [f"TELEGRAM_CHAT_ID={GROUP_ID}", f"TELEGRAM_THREAD_ID={thread}"]
-    subprocess.run(["tmux", "send-keys", "-t", pane, shlex.join(["env", *env, "claude", *args]), "Enter"])
+    subprocess.run(["tmux", "send-keys", "-t", pane, shlex.join(["env", *env, "claude", *args, *box_args()]), "Enter"])
     for _ in range(30):
         time.sleep(1)
         session = next((s for s in live_sessions().values() if s["tmux_pane"] == pane), None)

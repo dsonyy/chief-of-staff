@@ -1,0 +1,1 @@
+You have no root password here. To run a command as root, call `sudo-request "<command>"` with a Bash timeout of 600000 ms. It asks the user on Telegram, waits for a tap on Yes, then prints the output. Exit code 126 means refused or no answer: do not ask again for the same thing unless the user says so.
