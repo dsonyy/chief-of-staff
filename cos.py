@@ -36,6 +36,8 @@ COMPACT_TOKENS = 50_000
 SWEEP_AFTER = 7 * 24 * 3600
 DISARMED = Path.home() / ".alarm"
 CAMERA_LOCK = Path("/tmp/camera.lock")
+BROKER_INSTALLED = Path("/etc/sudo-broker.env")
+BROKER_SOCKET = "/run/sudo-broker/socket"
 
 log = logging.getLogger("meetings")
 RESUMES = threading.Lock()
@@ -62,6 +64,17 @@ def api(method: str, **params) -> dict:
                 raise
             log.info(f"{method} retried after {e}")
             time.sleep(2)
+
+
+def updates_since(offset: int) -> list[dict]:
+    if not BROKER_INSTALLED.exists():
+        return api("getUpdates", offset=offset, timeout=60, allowed_updates=json.dumps(["message", "callback_query"]))
+    # Telegram allows one poller per bot, and with the sudo broker installed that is the broker
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(90)
+        s.connect(BROKER_SOCKET)
+        s.sendall(json.dumps({"updates": offset}).encode() + b"\n")
+        return json.loads(s.makefile().readline())
 
 
 def download(file_id: str, target: Path) -> None:
@@ -410,7 +423,7 @@ def main() -> None:
         except Exception:
             log.exception("maintenance failed")
         try:
-            updates = api("getUpdates", offset=offset, timeout=60, allowed_updates=json.dumps(["message", "callback_query"]))
+            updates = updates_since(offset)
         except Exception:
             log.exception("getUpdates failed")
             time.sleep(10)
@@ -430,11 +443,6 @@ def main() -> None:
                         send_photo()
                     elif query["data"].startswith("alarm:"):
                         set_alarm(query)
-                    elif query["data"].startswith("sudo:"):
-                        _, rid, decision = query["data"].split(":", 2)
-                        decdir = Path.home() / ".local/state/sudo-broker/decisions"
-                        decdir.mkdir(parents=True, exist_ok=True)
-                        (decdir / rid).write_text(decision)
                 elif chat == GROUP_ID:
                     group(msg)
                 else:
