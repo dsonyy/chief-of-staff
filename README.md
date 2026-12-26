@@ -10,8 +10,7 @@ runs 24/7 on my always-on box, and keeps an eye on things so I don't have to.
 ## Run
 
 ```sh
-./install.sh                                          # installs the user units (systemd), starts nothing
-systemctl --user enable --now cos cos-brief.timer     # turns cos on
+./install.sh    # installs the cos user service (systemd), enables it
 ```
 
 Needs Python + [uv](https://docs.astral.sh/uv/), Claude Code, and a Telegram bot
