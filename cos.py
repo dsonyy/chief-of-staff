@@ -179,7 +179,16 @@ def box_args() -> list[str]:
     return args
 
 
+def accept_trust(pane: str) -> None:
+    screen = subprocess.run(["tmux", "capture-pane", "-p", "-t", pane], capture_output=True, text=True).stdout
+    if "Trust this folder?" in screen and str(BRAIN) in [line.strip() for line in screen.splitlines()]:
+        subprocess.run(["tmux", "send-keys", "-t", pane, "Enter" if "❯ Yes" in screen else "Down"])
+
+
 def start_claude(args: list[str], thread: str | None) -> dict | None:
+    if not BRAIN.is_dir():
+        reply(f"{BRAIN} does not exist, is Obsidian Sync running?", **place(thread))
+        return None
     if subprocess.run(["tmux", "list-panes", "-t", BOT_WINDOW], capture_output=True).returncode == 0:
         create = ["split-window", "-d", "-t", BOT_WINDOW]
     elif subprocess.run(["tmux", "has-session", "-t", "=main"], capture_output=True).returncode == 0:
@@ -199,6 +208,7 @@ def start_claude(args: list[str], thread: str | None) -> dict | None:
         session = next((s for s in live_sessions().values() if s["tmux_pane"] == pane), None)
         if session:
             return session
+        accept_trust(pane)
     reply(f"Claude in tmux pane {pane} did not start.", **place(thread))
     return None
 
