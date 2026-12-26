@@ -38,6 +38,7 @@ DISARMED = Path.home() / ".alarm"
 CAMERA_LOCK = Path("/tmp/camera.lock")
 BROKER_INSTALLED = Path("/etc/sudo-broker.env")
 BROKER_SOCKET = "/run/sudo-broker/socket"
+CHROME_INSTALLED = Path.home() / ".config/systemd/user/chrome.service"
 HERE = Path(__file__).resolve().parent
 
 log = logging.getLogger("meetings")
@@ -173,6 +174,8 @@ def box_args() -> list[str]:
     args = []
     if BROKER_INSTALLED.exists():
         args += ["--append-system-prompt-file", str(HERE / "sudo.md")]
+    if CHROME_INSTALLED.exists():
+        args += ["--mcp-config", str(HERE / "chrome.json")]
     return args
 
 
