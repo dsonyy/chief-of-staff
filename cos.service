@@ -9,6 +9,8 @@ EnvironmentFile=%h/repos/homelab/dotfiles/.env
 ExecStart=%h/repos/homelab/cos/.venv/bin/python cos.py
 Restart=always
 RestartSec=10
+# a restart must not kill the tmux server with the Claude sessions cos started
+KillMode=process
 
 [Install]
 WantedBy=default.target
