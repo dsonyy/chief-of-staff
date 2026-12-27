@@ -10,10 +10,10 @@ runs 24/7 on my always-on box, and keeps an eye on things so I don't have to.
 ## Run
 
 ```sh
-./install.sh    # installs the cos user service (systemd), enables it
+./install.sh    # installs and enables the user services (systemd): cos and the browser
 ```
 
-Needs Python + [uv](https://docs.astral.sh/uv/), Claude Code, and a Telegram bot
+Needs Python + [uv](https://docs.astral.sh/uv/), Claude Code, Google Chrome, and a Telegram bot
 token + chat id in the shared `.env`. Lives as the `cos` submodule inside
 [homelab](https://github.com/dsonyy/homelab).
 
@@ -21,5 +21,10 @@ token + chat id in the shared `.env`. Lives as the `cos` submodule inside
 
 - **Telegram in, Claude out** - talk to my agent from my phone, anywhere
 - **topics = sessions** - separate conversations, voice notes transcribed to text
-- **a proactive brief** (6/12/18) that pings me only when something actually matters
+- **delegation** - the main chat stays free: `delegate.py "<topic name>" <brief.md` starts an agent in its own topic
+- **a watcher** that tells the main chat when a delegated agent is done, asking, stuck or dead
+- **a proactive brief** (6/12/18, an hour later if I am writing) that pings me only when something actually matters
+- **[a browser](chrome/README.md)** for the agents, started on first use
 - **the kitchen sink** - camera, alarm, and whatever else I bolt on
+
+Every session starts with `prompt.md` as an addition to its system prompt.

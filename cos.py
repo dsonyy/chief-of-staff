@@ -12,10 +12,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
-
-from faster_whisper import WhisperModel
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 CHAT_ID = int(os.environ["TELEGRAM_CHAT_ID"])
@@ -32,8 +31,15 @@ TOPICS = STATE / "topics.json"
 BOT_WINDOW = "main:=bot"
 PROMPT = "Telegram (answer there with the telegram-messaging skill): "
 COMPACT_AFTER = 55 * 60
-COMPACT_TOKENS = 50_000
+COMPACT_TOKENS = 80_000
 SWEEP_AFTER = 7 * 24 * 3600
+TICK = 5
+STUCK_AFTER = 5 * 60
+USER_PRESENT = 10 * 60
+BRIEF_HOURS = (6, 12, 18)
+BRIEF_QUIET = 15 * 60
+BRIEF_POSTPONE = 3600
+BRIEF_MISSED = 10 * 60
 DISARMED = Path.home() / ".alarm"
 CAMERA_LOCK = Path("/tmp/camera.lock")
 BROKER_INSTALLED = Path("/etc/sudo-broker.env")
@@ -42,9 +48,7 @@ CHROME_INSTALLED = Path.home() / ".config/systemd/user/chrome.service"
 HERE = Path(__file__).resolve().parent
 
 log = logging.getLogger("meetings")
-RESUMES = threading.Lock()
 NAMING: set[int] = set()
-STATE_LOCK = threading.Lock()
 TRANSCRIPTIONS = threading.Lock()
 
 
@@ -149,16 +153,26 @@ def load(path: Path) -> dict:
     return json.loads(path.read_text()) if path.exists() else {}
 
 
+@contextmanager
+def locked(name: str):
+    # a file lock, because delegate.py changes the same state from its own process
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / f"{name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def store(thread: str | None, **fields) -> dict:
-    with STATE_LOCK:
+    with locked("state"):
         if thread is None:
             path, data = MAIN, load(MAIN) | fields
             result = data
         else:
             path, data = TOPICS, load(TOPICS)
             data[thread] = result = data.get(thread, {}) | fields
-        STATE.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, indent=1))
+        fresh = path.with_suffix(".new")
+        fresh.write_text(json.dumps(data, indent=1))
+        fresh.replace(path)
     return result
 
 
@@ -171,9 +185,12 @@ def link(thread: str) -> str:
 
 
 def box_args() -> list[str]:
-    args = []
+    # claude keeps only the last --append-system-prompt-file, so everything goes into one file
+    prompt = (HERE / "prompt.md").read_text().replace("{cos}", str(HERE))
     if BROKER_INSTALLED.exists():
-        args += ["--append-system-prompt-file", str(HERE / "sudo.md")]
+        prompt += "\n" + (HERE / "sudo.md").read_text()
+    (STATE / "prompt.md").write_text(prompt)
+    args = ["--append-system-prompt-file", str(STATE / "prompt.md")]
     if CHROME_INSTALLED.exists():
         args += ["--mcp-config", str(HERE / "chrome.json")]
     return args
@@ -185,7 +202,7 @@ def accept_trust(pane: str) -> None:
         subprocess.run(["tmux", "send-keys", "-t", pane, "Enter" if "❯ Yes" in screen else "Down"])
 
 
-def start_claude(args: list[str], thread: str | None) -> dict | None:
+def start_claude(args: list[str], thread: str | None, prompt: str | None = None) -> dict | None:
     if not BRAIN.is_dir():
         reply(f"{BRAIN} does not exist, is Obsidian Sync running?", **place(thread))
         return None
@@ -202,7 +219,12 @@ def start_claude(args: list[str], thread: str | None) -> dict | None:
     subprocess.run(["tmux", "select-layout", "-t", BOT_WINDOW, "tiled"])
     pane = window.stdout.strip()
     env = [] if thread is None else [f"TELEGRAM_CHAT_ID={GROUP_ID}", f"TELEGRAM_THREAD_ID={thread}"]
-    subprocess.run(["tmux", "send-keys", "-t", pane, shlex.join(["env", *env, "claude", *args, *box_args()]), "Enter"])
+    line = shlex.join(["env", *env, "claude", *args, *box_args()])
+    if prompt:
+        file = STATE / f"prompt-{thread or 'main'}.md"
+        file.write_text(prompt)
+        line += f' -- "$(cat {shlex.quote(str(file))})"'
+    subprocess.run(["tmux", "send-keys", "-t", pane, line, "Enter"])
     for _ in range(30):
         time.sleep(1)
         session = next((s for s in live_sessions().values() if s["tmux_pane"] == pane), None)
@@ -213,14 +235,16 @@ def start_claude(args: list[str], thread: str | None) -> dict | None:
     return None
 
 
-def live(thread: str | None) -> dict | None:
+def live(thread: str | None, prompt: str | None = None, quiet: bool = False) -> dict | None:
     session = load(MAIN) if thread is None else load(TOPICS)[thread]
     if live_pane(session):
+        if prompt:
+            type_into(session["tmux_pane"], prompt)
         return session
     args = ["--resume", session["session_id"]] if session.get("session_id") else []
-    if args:
+    if args and not quiet:
         reply("Session not live, resuming it.", **place(thread))
-    started = start_claude(args, thread)
+    started = start_claude(args, thread, prompt)
     return started and store(thread, **started)
 
 
@@ -231,16 +255,14 @@ def type_into(pane: str, text: str) -> None:
 
 
 def deliver(thread: str | None, text: str, message_id: int) -> None:
-    with RESUMES:
-        session = live(thread)
-        if not session:
+    with locked("start"):
+        if not live(thread, text):
             return
-        type_into(session["tmux_pane"], text)
     api("setMessageReaction", chat_id=place(thread)["chat_id"], message_id=message_id, reaction=json.dumps([{"type": "emoji", "emoji": "👀"}]))
 
 
 def start_topic(thread: str) -> None:
-    with RESUMES:
+    with locked("start"):
         session = live(thread)
     if session:
         reply(f"Session started in tmux pane {session['tmux_pane']}.", **place(thread))
@@ -258,6 +280,86 @@ def new_topic(name: str, private: bool) -> None:
     if private:
         reply(f"Topic {name}: {link(thread)}")
     threading.Thread(target=start_topic, args=(thread,)).start()
+
+
+def session_file(session: dict) -> dict:
+    return load(CLAUDE_DIR / "sessions" / f"{session.get('claude_pid')}.json")
+
+
+def prompt_main(text: str) -> None:
+    with locked("start"):
+        if not live(None, text, quiet=True):
+            return
+    store(None, last_message=time.time(), compacted=False)
+
+
+def next_slot(now: float) -> float:
+    day = datetime.fromtimestamp(now).replace(minute=0, second=0, microsecond=0)
+    slots = (day.replace(hour=hour) + timedelta(days=d) for d in (0, 1) for hour in BRIEF_HOURS)
+    return next(slot.timestamp() for slot in slots if slot.timestamp() > now)
+
+
+def clock() -> None:
+    now, main = time.time(), load(MAIN)
+    due = main.get("brief_at")
+    if due and now < due:
+        return
+    if due and now - due < BRIEF_MISSED and now - main.get("user_wrote", 0) < BRIEF_QUIET:
+        store(None, brief_at=due + BRIEF_POSTPONE)
+        log.info("brief postponed, the user is writing")
+        return
+    store(None, brief_at=next_slot(now))
+    if due and now - due < BRIEF_MISSED:
+        prompt_main((HERE / "brief.md").read_text())
+        log.info("brief sent to the main session")
+
+
+def observe(topic: dict) -> list | None:
+    if not live_pane(topic):
+        return ["died", topic["claude_pid"]]
+    session = session_file(topic)
+    if "promptedAt" not in session:
+        return None
+    if session["status"] in ("idle", "waiting"):
+        return [session["status"], session["statusUpdatedAt"]]
+    path = transcript(session["sessionId"])
+    # subagents write next to the transcript, in a directory named after the session
+    files = [path, *path.with_suffix("").rglob("*.jsonl")] if path else []
+    written = max([session["statusUpdatedAt"] / 1000, *(f.stat().st_mtime for f in files)])
+    return ["stuck" if time.time() - written > STUCK_AFTER else "busy", session["promptedAt"]]
+
+
+def watch() -> None:
+    for thread, topic in load(TOPICS).items():
+        if topic["closed"] or not topic.get("delegated") or not topic.get("claude_pid"):
+            continue
+        event, last = observe(topic), topic.get("event") or [None, None]
+        if not event or event == last or event[0] == "busy" and last == ["stuck", event[1]]:
+            continue
+        store(thread, event=event)
+        in_talk = time.time() - topic.get("last_message", 0) < USER_PRESENT
+        if event[0] == "busy" or event[0] == "died" and last[0] == "idle" or event[0] == "idle" and in_talk:
+            continue
+        news = {
+            "idle": "finished its turn. Read its last answer and tell the user the result, or what it asks for.",
+            "waiting": "waits for an answer or a permission in its terminal. Look at the pane, then answer it or ask the user.",
+            "stuck": "is busy but has written nothing for 5 minutes. Look whether it is stuck and tell the user if it is.",
+            "died": "died before it finished. Read how far it got and tell the user. A message in the topic resumes it.",
+        }[event[0]]
+        prompt_main(f"cos watcher: agent \"{topic['name']}\" {news} Topic: {link(thread)} tmux pane: {topic['tmux_pane']} transcript: {transcript(topic['session_id'])}")
+        log.info(f"main told about topic {thread}: {event[0]}")
+
+
+def background() -> None:
+    while True:
+        # a line typed into an open question would answer it
+        if session_file(load(MAIN)).get("status") != "waiting":
+            for job in (clock, watch):
+                try:
+                    job()
+                except Exception:
+                    log.exception(f"{job.__name__} failed")
+        time.sleep(TICK)
 
 
 def maintain() -> None:
@@ -371,7 +473,7 @@ def group(msg: dict) -> None:
     if thread not in load(TOPICS):
         reply("Start a topic with /new <name>.", **(place(thread) if thread else {"chat_id": GROUP_ID}))
         return
-    store(thread, last_activity=time.time(), closed=False)
+    store(thread, last_activity=time.time(), last_message=time.time(), closed=False)
     threading.Thread(target=deliver, args=(thread, PROMPT + msg["text"], msg["message_id"])).start()
 
 
@@ -412,6 +514,8 @@ def transcribe(msg: dict, media: dict) -> None:
 
 
 def write_transcript(msg: dict, media: dict) -> None:
+    from faster_whisper import WhisperModel
+
     recorded = datetime.fromtimestamp(msg["date"])
     name = f"{recorded:%Y-%m-%d-%H-%M-%S} Recording"
     with tempfile.TemporaryDirectory() as tmp:
@@ -437,6 +541,7 @@ def main() -> None:
     alarm = {"command": "alarm", "description": "Turn the camera alarm on or off"}
     api("setMyCommands", commands=json.dumps([alarm, new, compact]), scope=json.dumps({"type": "all_private_chats"}))
     api("setMyCommands", commands=json.dumps([new]), scope=json.dumps({"type": "chat", "chat_id": GROUP_ID}))
+    threading.Thread(target=background, daemon=True).start()
     offset = 0
     while True:
         try:
@@ -457,6 +562,8 @@ def main() -> None:
             chat = (msg or (query or {}).get("message") or {}).get("chat", {}).get("id")
             if (msg or query or {}).get("from", {}).get("id") != CHAT_ID or chat not in (CHAT_ID, GROUP_ID):
                 continue
+            if msg:
+                store(None, user_wrote=msg["date"])
             try:
                 if query:
                     answer(query)
