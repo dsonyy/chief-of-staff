@@ -1,5 +1,5 @@
 [Unit]
-Description=cos - chief of staff: Telegram agent bridge, transcription, camera
+Description=cos - chief of staff: Telegram agent bridge, camera
 After=network-online.target
 Wants=network-online.target
 

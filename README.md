@@ -20,7 +20,8 @@ token + chat id in the shared `.env`. Lives as the `cos` submodule inside
 ## What it does
 
 - **Telegram in, Claude out** - talk to my agent from my phone, anywhere
-- **topics = sessions** - separate conversations, voice notes transcribed to text
+- **topics = sessions** - separate conversations
+- **voice messages and files** - passed to the agent, which reads or listens to them itself
 - **delegation** - the main chat stays free: `delegate.py "<topic name>" <brief.md` starts an agent in its own topic
 - **a watcher** that tells the main chat when a delegated agent is done, asking, stuck or dead
 - **a proactive brief** (6/12/18, an hour later if I am writing) that pings me only when something actually matters

@@ -6,7 +6,6 @@ import os
 import shlex
 import socket
 import subprocess
-import tempfile
 import threading
 import time
 import urllib.error
@@ -21,7 +20,6 @@ CHAT_ID = int(os.environ["TELEGRAM_CHAT_ID"])
 GROUP_ID = int(os.environ["TELEGRAM_GROUP_ID"])
 API = f"https://api.telegram.org/bot{TOKEN}"
 MAX_BYTES = 20 * 1024 * 1024
-NOTES_DIR = Path.home() / "brain/projects/meetings"
 FILES = Path.home() / ".cache/telegram-sessions/files"
 CLAUDE_DIR = Path.home() / ".claude"
 BRAIN = Path.home() / "brain"
@@ -49,7 +47,6 @@ HERE = Path(__file__).resolve().parent
 
 log = logging.getLogger("meetings")
 NAMING: set[int] = set()
-TRANSCRIPTIONS = threading.Lock()
 
 
 
@@ -94,27 +91,14 @@ def reply(text: str, markup: str | None = None, **params) -> None:
     log.info(f"reply sent: {api('sendMessage', **{'chat_id': CHAT_ID} | params, text=body, parse_mode='HTML')['message_id']} {text}")
 
 
-def is_media(document: dict) -> bool:
-    return document.get("mime_type", "").startswith(("audio/", "video/"))
-
-
-def find_file(msg: dict) -> dict | None:
+def find_file(msg: dict) -> tuple[str, dict] | None:
     if "photo" in msg:
-        return msg["photo"][-1]
-    document = msg.get("document")
-    return document if document and not is_media(document) else None
-
-
-def find_audio(msg: dict) -> dict | None:
+        return "image", msg["photo"][-1]
     for kind in ("voice", "audio", "video", "video_note", "document"):
         if kind in msg:
-            return msg[kind]
+            is_image = msg[kind].get("mime_type", "").startswith("image/")
+            return "image" if is_image else kind.replace("document", "file"), msg[kind]
     return None
-
-
-def timestamp(seconds: float) -> str:
-    s = int(seconds)
-    return f"{s // 3600:02}:{s % 3600 // 60:02}:{s % 60:02}"
 
 
 def live_pane(session: dict) -> str | None:
@@ -478,12 +462,15 @@ def group(msg: dict) -> None:
 
 
 def with_file(msg: dict) -> dict:
-    file = find_file(msg)
-    if "text" in msg or not file:
+    found = find_file(msg)
+    if "text" in msg or not found:
         return msg
-    path = FILES / f"{file['file_unique_id']}{Path(file.get('file_name') or 'photo.jpg').suffix}"
+    kind, file = found
+    if file.get("file_size", 0) > MAX_BYTES:
+        raise ValueError(f"the file has {file['file_size'] / 1024 / 1024:.0f} MB, the limit is 20 MB")
+    default = {"image": "photo.jpg", "voice": "voice.ogg", "video": "video.mp4", "video_note": "video.mp4"}.get(kind, "")
+    path = FILES / f"{file['file_unique_id']}{Path(file.get('file_name') or default).suffix}"
     download(file["file_id"], path)
-    kind = "image" if "photo" in msg or file.get("mime_type", "").startswith("image/") else "file"
     return msg | {"text": f"{msg.get('caption', '')} [{kind}: {path}]".strip()}
 
 
@@ -491,47 +478,6 @@ def handle(msg: dict) -> None:
     msg = with_file(msg)
     if "text" in msg:
         forward(msg)
-        return
-    media = find_audio(msg)
-    if not media:
-        return
-    size_mb = media.get("file_size", 0) / 1024 / 1024
-    if media.get("file_size", 0) > MAX_BYTES:
-        reply(f"Recording too long: {size_mb:.0f} MB, the limit is 20 MB.")
-        return
-
-    reply("Transcribing...")
-    threading.Thread(target=transcribe, args=(msg, media)).start()
-
-
-def transcribe(msg: dict, media: dict) -> None:
-    with TRANSCRIPTIONS:
-        try:
-            write_transcript(msg, media)
-        except Exception as e:
-            log.exception("transcription failed")
-            reply(f"Transcription failed: {e}")
-
-
-def write_transcript(msg: dict, media: dict) -> None:
-    from faster_whisper import WhisperModel
-
-    recorded = datetime.fromtimestamp(msg["date"])
-    name = f"{recorded:%Y-%m-%d-%H-%M-%S} Recording"
-    with tempfile.TemporaryDirectory() as tmp:
-        audio = Path(tmp) / f"audio{Path(media.get('file_name') or 'voice.ogg').suffix}"
-        download(media["file_id"], audio)
-        model = WhisperModel("large-v3-turbo", device="cpu", compute_type="int8")
-        segments, info = model.transcribe(str(audio), vad_filter=True)
-        lines = [f"[{timestamp(s.start)}] {s.text.strip()}" for s in segments]
-
-    note = NOTES_DIR / f"{name}.md"
-    note.write_text(
-        f"---\ndate: {recorded:%Y-%m-%dT%H:%M}\nduration: {timestamp(info.duration)}\n"
-        f"language: {info.language}\n---\n\n" + "\n".join(lines) + "\n"
-    )
-    link = "https://obsid.net/?" + urllib.parse.urlencode({"vault": "brain", "file": f"projects/meetings/{name}"})
-    reply(f"Done: {name}", markup=f'Done: <a href="{html.escape(link)}">{name}</a> ({timestamp(info.duration)})')
 
 
 def main() -> None:
