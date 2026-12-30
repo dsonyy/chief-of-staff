@@ -26,6 +26,7 @@ BRAIN = Path.home() / "brain"
 STATE = Path.home() / ".local/state/meeting-bot"
 MAIN = STATE / "main.json"
 TOPICS = STATE / "topics.json"
+LIMITS = STATE / "limits.json"
 BOT_WINDOW = "main:=bot"
 PROMPT = "Telegram (answer there with the telegram-messaging skill): "
 COMPACT_AFTER = 55 * 60
@@ -40,6 +41,10 @@ QUOTE_LIMIT = 1500
 BRIEF_QUIET = 15 * 60
 BRIEF_POSTPONE = 3600
 BRIEF_MISSED = 10 * 60
+WINDOWS = {"five_hour": "5-godzinnego", "seven_day": "tygodniowego"}
+WARN_AT = (80, 95)
+SAME_FAILURE = 3600
+LOGIN_ERRORS = ("authentication_failed", "oauth_org_not_allowed")
 DISARMED = Path.home() / ".alarm"
 CAMERA_LOCK = Path("/tmp/camera.lock")
 BROKER_INSTALLED = Path("/etc/sudo-broker.env")
@@ -139,6 +144,12 @@ def load(path: Path) -> dict:
     return json.loads(path.read_text()) if path.exists() else {}
 
 
+def save(path: Path, data: dict) -> None:
+    fresh = path.with_suffix(".new")
+    fresh.write_text(json.dumps(data, indent=1))
+    fresh.replace(path)
+
+
 @contextmanager
 def locked(name: str):
     # a file lock, because delegate.py changes the same state from its own process
@@ -156,9 +167,7 @@ def store(thread: str | None, **fields) -> dict:
         else:
             path, data = TOPICS, load(TOPICS)
             data[thread] = result = data.get(thread, {}) | fields
-        fresh = path.with_suffix(".new")
-        fresh.write_text(json.dumps(data, indent=1))
-        fresh.replace(path)
+        save(path, data)
     return result
 
 
@@ -197,7 +206,8 @@ def box_args() -> list[str]:
         prompt += "\n" + (HERE / "sudo.md").read_text()
     (STATE / "prompt.md").write_text(prompt)
     hook = {"type": "command", "command": shlex.quote(str(HERE / "ask.py")), "timeout": SWEEP_AFTER}
-    settings = json.dumps({"hooks": {"PermissionRequest": [{"hooks": [hook]}]}})
+    report = {"type": "command", "command": shlex.quote(str(HERE / "report.py"))}
+    settings = json.dumps({"hooks": {"PermissionRequest": [{"hooks": [hook]}], "StopFailure": [{"hooks": [report]}]}, "statusLine": report})
     args = ["--effort", "high", "--append-system-prompt-file", str(STATE / "prompt.md"), "--settings", settings]
     if CHROME_INSTALLED.exists():
         args += ["--mcp-config", str(HERE / "chrome.json")]
@@ -348,6 +358,60 @@ def clock() -> None:
         log.info("brief sent to the main session")
 
 
+def muted() -> dict:
+    return {key: until for key, until in load(MAIN).get("muted", {}).items() if until > time.time()}
+
+
+def local_time(timestamp: float) -> str:
+    moment = datetime.fromtimestamp(timestamp)
+    return moment.strftime("%H:%M" if moment.date() == datetime.now().date() else "%d.%m %H:%M")
+
+
+def warn() -> None:
+    for window, name in WINDOWS.items():
+        limit = load(LIMITS).get(window, {"used_percentage": 0, "resets_at": 0})
+        used, reset = limit["used_percentage"], limit["resets_at"]
+        passed = [f"{window} {level}" for level in WARN_AT if used >= level]
+        # at 100% the failed turn tells the user
+        if not passed or used >= 100 or reset < time.time() or passed[-1] in muted():
+            continue
+        reply(f"Zużyte {used:.0f}% limitu {name} Claude. Reset: {local_time(reset)}.")
+        store(None, muted=muted() | dict.fromkeys(passed, reset))
+
+
+def explain(failure: dict) -> tuple[str, str, float]:
+    error, text = failure["error"], failure["text"]
+    if error == "rate_limit" and "hit your" in text:
+        resets = [limit["resets_at"] for limit in load(LIMITS).values() if limit["used_percentage"] >= 100 and limit["resets_at"] > time.time()]
+        reset = max(resets, default=0)
+        when = f" Reset: {local_time(reset)}." if reset else ""
+        return "limit", f"Limit Claude się skończył, stoją wszystkie sesje.{when}", max(reset, time.time() + SAME_FAILURE)
+    until = time.time() + SAME_FAILURE
+    if error == "server_error":
+        return "outage", "Claude nie odpowiada: awaria albo brak sieci. Inne sesje też mogły stanąć. Napisz tu za jakiś czas, żeby ruszyć dalej.", until
+    if error in LOGIN_ERRORS:
+        return "login", "Claude odrzuca logowanie, więc żadna sesja nie ruszy. Potrzebne jest /login w terminalu na serwerze.", until
+    return text, "Claude przerwał pracę błędem. Napisz tu, żeby spróbować jeszcze raz.", until
+
+
+def report_failures() -> None:
+    for thread in (None, *load(TOPICS)):
+        session = session_of(thread)
+        failure = session.get("failure")
+        # the status line brings the reset time a moment after the failure
+        if not failure or failure["at"] == session.get("failure_seen") or time.time() - failure["at"] < TICK:
+            continue
+        problem, message, until = explain(failure)
+        if problem not in muted():
+            try:
+                reply(f"{message}\n\n{failure['text']}", **place(thread))
+            except urllib.error.HTTPError:
+                log.exception(f"could not report a failure in {thread}")
+            store(None, muted=muted() | {problem: until})
+        store(thread, failure_seen=failure["at"])
+        log.info(f"turn failed in {thread or 'main'}: {failure['error']} {failure['text']}")
+
+
 def observe(topic: dict) -> list | None:
     if not live_pane(topic):
         return ["died", topic["claude_pid"]]
@@ -370,12 +434,16 @@ def watch() -> None:
         event, last = observe(topic), topic.get("event") or [None, None]
         if not event or event == last or event[0] == "busy" and last == ["stuck", event[1]]:
             continue
-        # ask.py sends the question to the topic itself, and needs a moment to start
-        if event[0] == "waiting" and (time.time() - event[1] / 1000 < TICK or tell_question(thread)):
+        # ask.py sends the question to the topic itself, report.py notes a failed turn, and both need a moment to start
+        if event[0] in ("idle", "waiting") and time.time() - event[1] / 1000 < TICK:
+            continue
+        if event[0] == "waiting" and tell_question(thread):
             continue
         store(thread, event=event)
         in_talk = time.time() - topic.get("last_message", 0) < USER_PRESENT
-        if event[0] == "busy" or event[0] == "died" and last[0] == "idle" or event[0] == "idle" and in_talk:
+        # report_failures already told the user; promptedAt does not help, it stays the same when a session continues after a limit
+        failed = event[0] == "idle" and topic.get("failure", {}).get("at", 0) > event[1] / 1000 - TICK
+        if event[0] == "busy" or event[0] == "died" and last[0] == "idle" or event[0] == "idle" and in_talk or failed:
             continue
         news = {
             "idle": "finished its turn. Read its last answer and tell the user the result, or what it asks for.",
@@ -390,12 +458,12 @@ def watch() -> None:
 def background() -> None:
     while True:
         # a line typed into an open question would answer it
-        if status(load(MAIN)) != "waiting":
-            for job in (clock, watch):
-                try:
-                    job()
-                except Exception:
-                    log.exception(f"{job.__name__} failed")
+        typing = () if status(load(MAIN)) == "waiting" else (clock, watch)
+        for job in (report_failures, warn, *typing):
+            try:
+                job()
+            except Exception:
+                log.exception(f"{job.__name__} failed")
         time.sleep(TICK)
 
 
