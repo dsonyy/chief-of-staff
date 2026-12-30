@@ -34,6 +34,7 @@ SWEEP_AFTER = 7 * 24 * 3600
 TICK = 5
 STUCK_AFTER = 5 * 60
 USER_PRESENT = 10 * 60
+STOP_TRIES = 5
 BRIEF_HOURS = range(6, 23)
 QUOTE_LIMIT = 1500
 BRIEF_QUIET = 15 * 60
@@ -161,6 +162,10 @@ def store(thread: str | None, **fields) -> dict:
     return result
 
 
+def session_of(thread: str | None) -> dict:
+    return load(MAIN) if thread is None else load(TOPICS)[thread]
+
+
 def place(thread: str | None) -> dict:
     return {"chat_id": CHAT_ID} if thread is None else {"chat_id": GROUP_ID, "message_thread_id": thread}
 
@@ -169,13 +174,31 @@ def link(thread: str) -> str:
     return f"https://t.me/c/{str(GROUP_ID).removeprefix('-100')}/{thread}"
 
 
+def ask_socket(thread: str | None) -> Path:
+    return STATE / f"ask-{thread or 'main'}.sock"
+
+
+def tell_question(thread: str | None, **event) -> dict | None:
+    # ask.py listens here as long as its question is open
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(10)
+        try:
+            s.connect(str(ask_socket(thread)))
+            s.sendall(json.dumps(event).encode() + b"\n")
+            return json.loads(s.makefile().readline() or "null")
+        except OSError:
+            return None
+
+
 def box_args() -> list[str]:
     # claude keeps only the last --append-system-prompt-file, so everything goes into one file
     prompt = (HERE / "prompt.md").read_text().replace("{cos}", str(HERE))
     if BROKER_INSTALLED.exists():
         prompt += "\n" + (HERE / "sudo.md").read_text()
     (STATE / "prompt.md").write_text(prompt)
-    args = ["--effort", "high", "--append-system-prompt-file", str(STATE / "prompt.md")]
+    hook = {"type": "command", "command": shlex.quote(str(HERE / "ask.py")), "timeout": SWEEP_AFTER}
+    settings = json.dumps({"hooks": {"PermissionRequest": [{"hooks": [hook]}]}})
+    args = ["--effort", "high", "--append-system-prompt-file", str(STATE / "prompt.md"), "--settings", settings]
     if CHROME_INSTALLED.exists():
         args += ["--mcp-config", str(HERE / "chrome.json")]
     return args
@@ -221,7 +244,7 @@ def start_claude(args: list[str], thread: str | None, prompt: str | None = None)
 
 
 def live(thread: str | None, prompt: str | None = None, quiet: bool = False) -> dict | None:
-    session = load(MAIN) if thread is None else load(TOPICS)[thread]
+    session = session_of(thread)
     if live_pane(session):
         if prompt:
             type_into(session["tmux_pane"], prompt)
@@ -239,11 +262,31 @@ def type_into(pane: str, text: str) -> None:
     subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"])
 
 
-def deliver(thread: str | None, text: str, message_id: int) -> None:
+def deliver(thread: str | None, text: str, message_id: int, typed: str | None = None) -> None:
     with locked("start"):
-        if not live(thread, text):
-            return
+        if not typed or not tell_question(thread, text=typed):
+            if status(session_of(thread)) == "waiting":
+                reply("The session waits for an answer in its terminal, so I did not type this in. /stop cancels the question.", **place(thread))
+                return
+            if not live(thread, text):
+                return
     api("setMessageReaction", chat_id=place(thread)["chat_id"], message_id=message_id, reaction=json.dumps([{"type": "emoji", "emoji": "👀"}]))
+
+
+def stop(thread: str | None) -> None:
+    session = session_of(thread)
+    if status(session) not in ("busy", "waiting"):
+        reply("Nothing is running.", **place(thread))
+        return
+    for _ in range(STOP_TRIES):
+        # a message queued during the stopped turn starts the next one, so one Escape may not be enough
+        subprocess.run(["tmux", "send-keys", "-t", session["tmux_pane"], "Escape"])
+        for _ in range(6):
+            time.sleep(0.5)
+            if status(session) not in ("busy", "waiting"):
+                reply("Stopped.", **place(thread))
+                return
+    reply("Could not stop it, it is still running.", **place(thread))
 
 
 def start_topic(thread: str) -> None:
@@ -269,6 +312,10 @@ def new_topic(name: str, private: bool) -> None:
 
 def session_file(session: dict) -> dict:
     return load(CLAUDE_DIR / "sessions" / f"{session.get('claude_pid')}.json")
+
+
+def status(session: dict) -> str | None:
+    return session_file(session).get("status") if live_pane(session) else None
 
 
 def prompt_main(text: str) -> None:
@@ -323,6 +370,9 @@ def watch() -> None:
         event, last = observe(topic), topic.get("event") or [None, None]
         if not event or event == last or event[0] == "busy" and last == ["stuck", event[1]]:
             continue
+        # ask.py sends the question to the topic itself, and needs a moment to start
+        if event[0] == "waiting" and (time.time() - event[1] / 1000 < TICK or tell_question(thread)):
+            continue
         store(thread, event=event)
         in_talk = time.time() - topic.get("last_message", 0) < USER_PRESENT
         if event[0] == "busy" or event[0] == "died" and last[0] == "idle" or event[0] == "idle" and in_talk:
@@ -340,7 +390,7 @@ def watch() -> None:
 def background() -> None:
     while True:
         # a line typed into an open question would answer it
-        if session_file(load(MAIN)).get("status") != "waiting":
+        if status(load(MAIN)) != "waiting":
             for job in (clock, watch):
                 try:
                     job()
@@ -351,7 +401,7 @@ def background() -> None:
 
 def maintain() -> None:
     main = load(MAIN)
-    if main.get("last_message") and not main.get("compacted") and time.time() - main["last_message"] > COMPACT_AFTER:
+    if main.get("last_message") and not main.get("compacted") and time.time() - main["last_message"] > COMPACT_AFTER and status(main) != "waiting":
         store(None, compacted=True)
         tokens = context_tokens(main["session_id"])
         if live_pane(main) and tokens > COMPACT_TOKENS:
@@ -416,11 +466,17 @@ def send_photo() -> None:
         log.info(f"photo sent: {json.load(resp)['result']['message_id']}")
 
 
-def answer(query: dict) -> None:
+def answer(query: dict, text: str = "") -> None:
     try:
-        api("answerCallbackQuery", callback_query_id=query["id"])
+        api("answerCallbackQuery", callback_query_id=query["id"], text=text)
     except urllib.error.HTTPError:
         log.info("callback query expired")
+
+
+def tap(query: dict) -> None:
+    _, thread, choice = query["data"].split(":")
+    told = tell_question(thread, tap=choice, message_id=query["message"]["message_id"])
+    answer(query, "" if told and told["current"] else "This question is already closed.")
 
 
 def command(text: str) -> tuple[str, str]:
@@ -439,13 +495,16 @@ def forward(msg: dict) -> None:
     if name == "/compact":
         threading.Thread(target=deliver, args=(None, "/compact", msg["message_id"])).start()
         return
+    if name == "/stop":
+        threading.Thread(target=stop, args=(None,)).start()
+        return
     main = store(None, last_message=time.time(), compacted=False)
     topics = load(TOPICS)
     owner = next((t for t in topics if topics[t].get("session_id") == main.get("session_id")), None)
     if owner:
         reply(f"This session lives in topic {topics[owner]['name']}: {link(owner)}")
         return
-    threading.Thread(target=deliver, args=(None, PROMPT + quoted(msg), msg["message_id"])).start()
+    threading.Thread(target=deliver, args=(None, PROMPT + quoted(msg), msg["message_id"], msg["text"])).start()
 
 
 def group(msg: dict) -> None:
@@ -461,7 +520,10 @@ def group(msg: dict) -> None:
         reply("Start a topic with /new <name>.", **(place(thread) if thread else {"chat_id": GROUP_ID}))
         return
     store(thread, last_activity=time.time(), last_message=time.time(), closed=False)
-    threading.Thread(target=deliver, args=(thread, PROMPT + quoted(msg), msg["message_id"])).start()
+    if name == "/stop":
+        threading.Thread(target=stop, args=(thread,)).start()
+        return
+    threading.Thread(target=deliver, args=(thread, PROMPT + quoted(msg), msg["message_id"], msg["text"])).start()
 
 
 def quoted(msg: dict) -> str:
@@ -499,9 +561,10 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     new = {"command": "new", "description": "Start a session in a new topic"}
     compact = {"command": "compact", "description": "Compact the main session"}
+    stop_turn = {"command": "stop", "description": "Stop what the agent is doing now"}
     alarm = {"command": "alarm", "description": "Turn the camera alarm on or off"}
-    api("setMyCommands", commands=json.dumps([alarm, new, compact]), scope=json.dumps({"type": "all_private_chats"}))
-    api("setMyCommands", commands=json.dumps([new]), scope=json.dumps({"type": "chat", "chat_id": GROUP_ID}))
+    api("setMyCommands", commands=json.dumps([alarm, new, compact, stop_turn]), scope=json.dumps({"type": "all_private_chats"}))
+    api("setMyCommands", commands=json.dumps([new, stop_turn]), scope=json.dumps({"type": "chat", "chat_id": GROUP_ID}))
     threading.Thread(target=background, daemon=True).start()
     offset = 0
     while True:
@@ -527,6 +590,9 @@ def main() -> None:
                 store(None, user_wrote=msg["date"])
             try:
                 if query:
+                    if query["data"].startswith("ask:"):
+                        tap(query)
+                        continue
                     answer(query)
                     if query["data"] == "photo":
                         send_photo()
