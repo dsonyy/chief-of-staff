@@ -34,7 +34,8 @@ SWEEP_AFTER = 7 * 24 * 3600
 TICK = 5
 STUCK_AFTER = 5 * 60
 USER_PRESENT = 10 * 60
-BRIEF_HOURS = (6, 12, 18)
+BRIEF_HOURS = range(6, 23)
+QUOTE_LIMIT = 1500
 BRIEF_QUIET = 15 * 60
 BRIEF_POSTPONE = 3600
 BRIEF_MISSED = 10 * 60
@@ -294,7 +295,9 @@ def clock() -> None:
         return
     store(None, brief_at=next_slot(now))
     if due and now - due < BRIEF_MISSED:
-        prompt_main((HERE / "brief.md").read_text())
+        since = main.get("brief_sent", now - 24 * 3600)
+        prompt_main((HERE / "brief.md").read_text().replace("{since}", str(int(since))))
+        store(None, brief_sent=now)
         log.info("brief sent to the main session")
 
 
@@ -442,7 +445,7 @@ def forward(msg: dict) -> None:
     if owner:
         reply(f"This session lives in topic {topics[owner]['name']}: {link(owner)}")
         return
-    threading.Thread(target=deliver, args=(None, PROMPT + msg["text"], msg["message_id"])).start()
+    threading.Thread(target=deliver, args=(None, PROMPT + quoted(msg), msg["message_id"])).start()
 
 
 def group(msg: dict) -> None:
@@ -458,7 +461,19 @@ def group(msg: dict) -> None:
         reply("Start a topic with /new <name>.", **(place(thread) if thread else {"chat_id": GROUP_ID}))
         return
     store(thread, last_activity=time.time(), last_message=time.time(), closed=False)
-    threading.Thread(target=deliver, args=(thread, PROMPT + msg["text"], msg["message_id"])).start()
+    threading.Thread(target=deliver, args=(thread, PROMPT + quoted(msg), msg["message_id"])).start()
+
+
+def quoted(msg: dict) -> str:
+    target = msg.get("reply_to_message")
+    # every message in a topic replies to the one that created the topic
+    if not target or "forum_topic_created" in target:
+        return msg["text"]
+    text = (msg.get("quote") or {}).get("text") or target.get("text") or target.get("caption") or ""
+    if not text and (found := find_file(target)):
+        text = f"[{found[0]}]"
+    author = "your" if target.get("from", {}).get("is_bot") else "my own"
+    return f'[I reply to {author} message: "{text[:QUOTE_LIMIT]}"] {msg["text"]}'
 
 
 def with_file(msg: dict) -> dict:

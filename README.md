@@ -24,7 +24,7 @@ token + chat id in the shared `.env`. Lives as the `cos` submodule inside
 - **voice messages and files** - passed to the agent, which reads or listens to them itself
 - **delegation** - the main chat stays free: `delegate.py "<topic name>" <brief.md` starts an agent in its own topic
 - **a watcher** that tells the main chat when a delegated agent is done, asking, stuck or dead
-- **a proactive brief** (6/12/18, an hour later if I am writing) that pings me only when something actually matters
+- **a proactive brief** (every hour from 6 to 22, an hour later if I am writing) that pings me only when something actually matters, and suggests ideas from new newsletters
 - **[a browser](chrome/README.md)** for the agents, started on first use
 - **the kitchen sink** - camera, alarm, and whatever else I bolt on
 
