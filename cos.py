@@ -174,7 +174,7 @@ def box_args() -> list[str]:
     if BROKER_INSTALLED.exists():
         prompt += "\n" + (HERE / "sudo.md").read_text()
     (STATE / "prompt.md").write_text(prompt)
-    args = ["--append-system-prompt-file", str(STATE / "prompt.md")]
+    args = ["--effort", "high", "--append-system-prompt-file", str(STATE / "prompt.md")]
     if CHROME_INSTALLED.exists():
         args += ["--mcp-config", str(HERE / "chrome.json")]
     return args
