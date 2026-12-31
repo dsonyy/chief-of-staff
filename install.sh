@@ -8,3 +8,4 @@ ln -sfnT "$d/cos.service" "$HOME/.config/systemd/user/cos.service"
 systemctl --user daemon-reload
 systemctl --user enable --now cos
 "$d/chrome/install.sh"
+"$d/sudo/install.sh"

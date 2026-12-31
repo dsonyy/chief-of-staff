@@ -10,7 +10,7 @@ Claude Code, runs 24/7 on my always-on box, and keeps an eye on things so I don'
 ## Run
 
 ```sh
-./install.sh    # installs and enables the user services (systemd): cos and the browser
+./install.sh    # installs and enables cos, the browser and the sudo broker (asks for the root password)
 ```
 
 Needs Python + [uv](https://docs.astral.sh/uv/), Claude Code, Google Chrome, and a Telegram bot
@@ -28,6 +28,7 @@ token + chat id in the shared `.env`. Lives as the `cos` submodule inside
 - **limit and failure alerts** - a message at 80% and 95% of a Claude plan limit, and when a session stops on a limit, an outage or a login problem, sent without the model
 - **a proactive brief** (every hour from 6 to 22, an hour later if I am writing) that pings me only when something actually matters, and suggests ideas from new newsletters
 - **[a browser](chrome/README.md)** for the agents, started on first use
+- **[a sudo broker](sudo/README.md)** - the agents run a command as root only after I tap Yes on Telegram. A separate root program, not a part of the cos process
 - **the kitchen sink** - camera, alarm, and whatever else I bolt on
 
 Every session starts with `core/prompts/prompt.md` as an addition to its system prompt.
