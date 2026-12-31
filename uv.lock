@@ -6,3 +6,18 @@ requires-python = ">=3.12"
 name = "cos"
 version = "0.1.0"
 source = { virtual = "." }
+dependencies = [
+    { name = "slack-sdk" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "slack-sdk", specifier = ">=3.53.0" }]
+
+[[package]]
+name = "slack-sdk"
+version = "3.53.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d8/53/78e1ef1c7597c179027795b65b76c6d3148c5d5646e91ebab4856401c9ba/slack_sdk-3.53.0.tar.gz", hash = "sha256:ff29e1276e021bf28450269b8035561e9004f2cee4a219c2a3d0ba0fd5744259", size = 327315, upload-time = "2026-12-18T02:51:29.501Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/05/fa/d412571f52570f02d97df0b9be2c1970d822d765d6d731a0361e0fcb683b/slack_sdk-3.53.0-py3-none-any.whl", hash = "sha256:6f888678c026d06872d583b3b3cfc9f069b4431fbca1e97f953f50fd6d7ae6bb", size = 385786, upload-time = "2026-12-18T02:51:27.866Z" },
+]

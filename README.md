@@ -43,3 +43,13 @@ Every session starts with `core/prompts/prompt.md` as an addition to its system 
 `chat/`, `agent/` and `modules/` import from `core/`, never from each other, and `core/` imports none of them.
 
 Tests use a fake chat and a fake agent: `uv run python -m unittest`.
+
+## Slack
+
+Optional. Without the three variables cos runs on Telegram alone.
+
+1. On [api.slack.com/apps](https://api.slack.com/apps): Create New App, From a manifest, pick the workspace, paste `chat/slack-manifest.json`, Create.
+2. Basic Information, App-Level Tokens: generate a token with the scope `connections:write`. It is `SLACK_APP_TOKEN` (`xapp-...`).
+3. Install App: install it to the workspace. The Bot User OAuth Token is `SLACK_BOT_TOKEN` (`xoxb-...`).
+4. In Slack: my profile, the three dots, Copy member ID. It is `SLACK_USER_ID`. Messages from anyone else are ignored.
+5. Put the three into the shared `.env`, run `systemctl --user restart cos`, and write to the app in a direct message.
