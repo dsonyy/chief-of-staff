@@ -19,7 +19,7 @@ Rules:
 - Do not suggest what is already on the lists or what you already sent.
 
 Then decide, with a HIGH bar:
-- Send a Telegram message only if something is important or actionable now, or a newsletter had something really worth it for this user. At most 3 suggestions, the best ones, numbered so the user can answer with a number.
+- Send a message only if something is important or actionable now, or a newsletter had something really worth it for this user. At most 3 suggestions, the best ones, numbered so the user can answer with a number.
 - Otherwise send NOTHING and stop. Silence is a correct and common outcome. No "nothing to report", no news summary.
 
-If you do send: one short message in Polish, result first, concrete, via the telegram-messaging skill.
+If you do send: one short message in Polish, result first, concrete, with {cos}/send.py, formatted as in the telegram-messaging skill.

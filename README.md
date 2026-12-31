@@ -4,8 +4,8 @@
 
 </div>
 
-**cos** is my chief of staff: a Telegram agent that bridges me to Claude Code,
-runs 24/7 on my always-on box, and keeps an eye on things so I don't have to.
+**cos** is my chief of staff: an agent on Telegram and Slack that bridges me to
+Claude Code, runs 24/7 on my always-on box, and keeps an eye on things so I don't have to.
 
 ## Run
 
@@ -19,8 +19,8 @@ token + chat id in the shared `.env`. Lives as the `cos` submodule inside
 
 ## What it does
 
-- **Telegram in, Claude out** - talk to my agent from my phone, anywhere
-- **topics = sessions** - separate conversations
+- **Telegram and Slack in, Claude out** - talk to my agent from my phone, anywhere. Both share one conversation, and everything goes to the one I wrote on last
+- **topics = sessions** - separate conversations, on Telegram
 - **voice messages and files** - passed to the agent, which reads or listens to them itself
 - **delegation** - the main chat stays free: `delegate.py "<topic name>" <brief.md` starts an agent in its own topic
 - **questions as buttons** - a question or a permission prompt of a session comes to its chat with a button per option, a typed message is the free answer, `/stop` stops the current turn
@@ -30,4 +30,16 @@ token + chat id in the shared `.env`. Lives as the `cos` submodule inside
 - **[a browser](chrome/README.md)** for the agents, started on first use
 - **the kitchen sink** - camera, alarm, and whatever else I bolt on
 
-Every session starts with `prompt.md` as an addition to its system prompt.
+Every session starts with `core/prompts/prompt.md` as an addition to its system prompt.
+
+## Layers
+
+- `core/` - conversations and their state, questions, schedule, watcher, commands, prompts. `core/ports.py` says what it needs from a chat and from an agent
+- `chat/` - Telegram and Slack
+- `agent/` - Claude Code: tmux, transcripts, limits, hooks
+- `modules/` - camera and alarm
+- `cos.py` puts them together. The other scripts next to it are run by the sessions: `send.py`, `delegate.py`, and the hooks `ask.py` and `report.py`
+
+`chat/`, `agent/` and `modules/` import from `core/`, never from each other, and `core/` imports none of them.
+
+Tests use a fake chat and a fake agent: `uv run python -m unittest`.
